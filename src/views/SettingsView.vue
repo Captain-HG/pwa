@@ -3,7 +3,16 @@ import dayjs from 'dayjs';
 import { computed, onMounted, ref } from 'vue';
 import { showToast } from 'vant';
 import { useLiveQuery } from '@/composables/useLiveQuery';
-import { clearAllTransactions, LAST_BACKUP_KEY } from '@/services/backup';
+import {
+  clearAllTransactions,
+  clearMonthTransactions,
+  LAST_BACKUP_KEY,
+  previewMonthClear,
+  type ClearSource,
+  type MonthClearPreview,
+} from '@/services/backup';
+import MonthSwitcher from '@/components/MonthSwitcher.vue';
+import { formatFen } from '@/domain/money';
 import { syncState } from '@/sync/sync';
 import { auth, can } from '@/stores/auth';
 import { getSetting } from '@/services/settings';
@@ -46,6 +55,48 @@ async function beforeResetClose(action: string): Promise<boolean> {
   showToast(`已清空 ${n} 条流水`);
   return true;
 }
+
+// ---------- 清除某月流水（R1） ----------
+const showMonthClear = ref(false);
+const clearMonth = ref(dayjs().format('YYYY-MM'));
+/** 来源范围【补充 E1】 */
+const clearSource = ref<ClearSource>('all');
+const SOURCE_OPTIONS: { key: ClearSource; label: string }[] = [
+  { key: 'all', label: '全部' },
+  { key: 'manual', label: '手动' },
+  { key: 'alipay', label: '支付宝' },
+  { key: 'wechat', label: '微信' },
+];
+const monthConfirm = ref('');
+/** 实时预览将删除的笔数与金额【补充 E2】 */
+const monthPreview = useLiveQuery(
+  () => previewMonthClear(clearMonth.value, clearSource.value),
+  () => `${clearMonth.value}|${clearSource.value}`,
+  { count: 0, expense: 0, income: 0 } as MonthClearPreview,
+);
+
+function openMonthClear() {
+  clearMonth.value = dayjs().format('YYYY-MM');
+  clearSource.value = 'all';
+  monthConfirm.value = '';
+  showMonthClear.value = true;
+}
+
+async function beforeMonthClearClose(action: string): Promise<boolean> {
+  if (action !== 'confirm') return true;
+  // 无记录、确认输入不符时不执行，弹窗保持【补充 E2】
+  if (!monthPreview.value.count) {
+    showToast('该月没有符合条件的流水');
+    return false;
+  }
+  if (monthConfirm.value.trim() !== clearMonth.value) {
+    showToast(`请输入「${clearMonth.value}」`);
+    return false;
+  }
+  const n = await clearMonthTransactions(clearMonth.value, clearSource.value);
+  showToast(`已清除 ${n} 条流水`);
+  return true;
+}
 </script>
 
 <template>
@@ -84,6 +135,7 @@ async function beforeResetClose(action: string): Promise<boolean> {
     </van-cell-group>
 
     <van-cell-group v-if="can('backup.import')" inset class="group">
+      <van-cell title="清除某月流水" icon="calendar-o" title-class="expense" is-link @click="openMonthClear" />
       <van-cell title="清空所有流水" icon="delete-o" title-class="expense" is-link @click="openReset" />
     </van-cell-group>
 
@@ -107,12 +159,86 @@ async function beforeResetClose(action: string): Promise<boolean> {
       <div class="reset-tip">将删除所有设备上的全部流水（分类保留），且无法恢复。建议先导出备份。</div>
       <van-field v-model="confirmText" :placeholder="`请输入「${CONFIRM_WORD}」`" />
     </van-dialog>
+
+    <van-dialog
+      v-model:show="showMonthClear"
+      title="清除某月流水"
+      show-cancel-button
+      confirm-button-text="清除"
+      confirm-button-color="#ee0a24"
+      :before-close="beforeMonthClearClose"
+    >
+      <div class="month-clear">
+        <MonthSwitcher v-model="clearMonth" />
+        <div class="sources">
+          <span class="label">来源</span>
+          <span
+            v-for="o in SOURCE_OPTIONS"
+            :key="o.key"
+            class="chip"
+            :class="{ on: clearSource === o.key }"
+            @click="clearSource = o.key"
+          >{{ o.label }}</span>
+        </div>
+        <div class="preview num" :class="{ empty: !monthPreview.count }">
+          <template v-if="monthPreview.count">
+            将删除 <b>{{ monthPreview.count }}</b> 笔：支出 {{ formatFen(monthPreview.expense) }} · 收入
+            {{ formatFen(monthPreview.income) }}
+          </template>
+          <template v-else>该月没有符合条件的流水</template>
+        </div>
+        <div class="reset-tip">清除后会同步到所有设备。导入的记录可以通过重新导入账单恢复，手动记录无法恢复。</div>
+      </div>
+      <van-field v-model="monthConfirm" :placeholder="`请输入 ${clearMonth} 确认`" :disabled="!monthPreview.count" />
+    </van-dialog>
   </div>
 </template>
 
 <style scoped>
 .group {
   margin-top: 12px;
+}
+.month-clear .reset-tip {
+  padding: 4px 4px 0;
+}
+.month-clear {
+  padding: 8px 16px 4px;
+}
+.sources {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 4px 0 10px;
+}
+.sources .label {
+  font-size: 13px;
+  color: var(--text-2);
+}
+.chip {
+  padding: 4px 12px;
+  border-radius: 14px;
+  font-size: 13px;
+  background: var(--bg);
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+.chip.on {
+  border-color: var(--primary);
+  color: var(--primary);
+  font-weight: 600;
+}
+.preview {
+  font-size: 14px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+}
+.preview b {
+  color: var(--expense);
+}
+.preview.empty {
+  color: var(--text-2);
 }
 .reset-tip {
   padding: 12px 20px 4px;

@@ -7,6 +7,7 @@ import type { Account, Budget, Category, Setting, Transaction } from '@/domain/t
 import { formatFen } from '@/domain/money';
 import type { Rule } from '@/import/classify';
 import { setSetting } from './settings';
+import { monthRange } from './transactions';
 
 export const APP_ID = 'my-ledger';
 export const SCHEMA_VERSION = 1;
@@ -210,6 +211,40 @@ export { LAST_BACKUP_KEY };
 /** 清空所有流水：全部标记删除并同步到云端，分类保留 */
 export async function clearAllTransactions(): Promise<number> {
   return db.transactions.filter((t) => !t.deleted).modify({ deleted: true, updatedAt: Date.now() });
+}
+
+/** 按月清除的来源范围【补充 E1】；没有 source 字段的视为手动记账 */
+export type ClearSource = 'all' | 'manual' | 'alipay' | 'wechat';
+
+export interface MonthClearPreview {
+  count: number;
+  expense: number;
+  income: number;
+}
+
+function monthCollection(month: string, source: ClearSource) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new Error(`月份格式错误：${month}（应为 YYYY-MM）`);
+  const [start, end] = monthRange(month);
+  return db.transactions
+    .where('occurredAt')
+    .between(start, end, true, true)
+    .filter((t) => !t.deleted && (source === 'all' || (t.source ?? 'manual') === source));
+}
+
+/** 预览将被清除的笔数与收支合计【补充 E2】 */
+export async function previewMonthClear(month: string, source: ClearSource): Promise<MonthClearPreview> {
+  const list = await monthCollection(month, source).toArray();
+  const out: MonthClearPreview = { count: list.length, expense: 0, income: 0 };
+  for (const t of list) {
+    if (t.type === 'income') out.income += t.amount;
+    else if (t.type === 'expense') out.expense += t.amount;
+  }
+  return out;
+}
+
+/** 清除某月流水（R1）：标记删除并同步到云端，分类等不受影响；返回清除条数 */
+export async function clearMonthTransactions(month: string, source: ClearSource = 'all'): Promise<number> {
+  return monthCollection(month, source).modify({ deleted: true, updatedAt: Date.now() });
 }
 
 /** 清除本机全部数据（退出登录时使用，不影响云端） */
